@@ -452,6 +452,14 @@ def extract_plugin_from_cve_desc(desc: str) -> Optional[str]:
                               desc, re.IGNORECASE)
                  or re.search(r'^([A-Z0-9][^.\n]{2,110}?)\s+plugin\s+(?:before|through|up\s+to)',
                               desc, re.IGNORECASE))
+    if not loose:
+        # Prose that never says "plugin"/"theme"/"WordPress": Sucuri's advisory
+        # reads "Sucuri Security is vulnerable to second-order Stored XSS …"
+        # (CVE-2026-93837), so every pattern above missed and the whole record
+        # was dropped with only a WARN.  Brand-first headline form, requiring
+        # the "is vulnerable to" clause to keep it narrow.
+        loose = re.search(r'^([A-Z0-9][^.\n]{2,80}?)\s+is\s+vulnerable\s+to\b',
+                          desc, re.IGNORECASE)
     if loose:
         cand = loose.group(1).lower()
         cand = re.sub(r'\([^)]{0,70}\)', ' ', cand)          # drop "(Product Addons)"
@@ -493,6 +501,19 @@ CWE_TYPE_MAP = {
     # "authentication bypass" advisory and no rule family could see the shape;
     # see the category_mapping note below.
     "CWE-329": "auth_token_forgery",
+    # CWE-400/770 resource consumption.  The keyword list added for commit
+    # 7e45ead only fires on the Wordfence/Patchstack prose ("allocation of
+    # resources without limits", "denial of service"); the WPScan phrasing
+    # "does not prevent unauthenticated users from CONSUMING the single-use
+    # verification token" (CVE-2026-137778 WCPOS) names the CWE and nothing
+    # else, so it still fell through to unknown and vanished pre-analysis.
+    "CWE-400": "dos",
+    "CWE-770": "dos",
+    # CSV Injection (formula injection in an exported CSV).  No class existed
+    # at all, so Export All URLs CVE-2025-11982 warned UNCLASSIFIED on every
+    # cycle and never reached the coverage check.  Deliberately unmapped in
+    # category_mapping: php/ has no fputcsv/export sink rule yet.
+    "CWE-1236": "csv_injection",
     # CWE-601 was previously excluded as "not pattern-detectable", but the repo
     # now ships a taint rule for it (coding-standards/security/safe-redirect.yaml
     # -> redirect.unsafe_wp_redirect), so an open-redirect CVE is both
@@ -549,6 +570,17 @@ def classify_cve_type(cve: dict) -> str:
     # `…insecure_deserialization.getpost.unserialize.direct` does apply.
     if re.search(r"vulnerable to (?:php )?object injection", head):
         return "deserialization"
+    # VulDB-style prose for CWE-754 "improper check for unusual conditions"
+    # (FluentSnippets CVE-2026-150418: "manipulation of the argument
+    # snippet_secret results in improper check for unusual conditions" in the
+    # Safe Mode secret check).  The shape is a secret/flag comparison that a
+    # request value can satisfy, i.e. an access-control bypass with no
+    # creditable rule family, so it gets its own unmapped class instead of
+    # falling to unknown.  Guarded on a secret-ish noun: CWE-754 also covers
+    # ordinary logic bugs that are not security-relevant to any rule.
+    if ("improper check for unusual conditions" in desc_text
+            and re.search(r"secret|token|password|nonce|signature|flag", desc_text)):
+        return "secret_check_bypass"
 
     type_keywords = {
         "sql_injection": ["sql injection", "sqli", "blind sql"],
@@ -709,6 +741,7 @@ def classify_cve_type(cve: dict) -> str:
                           "plaintext password", "plain text password",
                           "unencrypted password", "password stored in plaintext"],
         "information_disclosure": ["information disclosure"],
+        "csv_injection": ["csv injection", "formula injection"],
         "auth_bypass": ["one-time password", "otp", "does not validate the submitted",
                         "stored secret", "authentication bypass"],
     }
@@ -803,6 +836,14 @@ def extract_vuln_pattern(desc: str, vuln_type: str) -> str:
             (r'(?:redirect(?:ing)? (?:to|visitors)|redirect to an arbitrary)',
              "unvalidated redirect destination"),
         ],
+        "csv_injection": [
+            (r'(?:csv|export).*(?:post content|exports?)', "user input exported to CSV cell"),
+            (r'csv injection', "CSV formula injection in exported file"),
+        ],
+        "secret_check_bypass": [
+            (r'improper check for unusual conditions', "secret/flag comparison bypassed"),
+            (r'(?:secret|snippet_secret).*(?:check|disabled)', "request-controlled secret check"),
+        ],
     }
 
     type_patterns = patterns.get(vuln_type, [])
@@ -884,6 +925,10 @@ def classify_text_type(text: str) -> str:
         ("lfi", ["local file inclusion", "path traversal", "directory traversal",
                  "file inclusion"]),
         ("xss", ["cross-site scripting", "xss", "content injection"]),
+        # CSV/formula injection in an exported file (CWE-1236).  Patchstack
+        # titles are the only channel that names it in plain text; NVD-only
+        # records rely on the CWE map entry above.
+        ("csv_injection", ["csv injection", "formula injection"]),
         ("csrf", ["cross-site request forgery", "csrf"]),
         # Order before idor: "does not verify the signature" also matches
         # idor's "does not verify".
@@ -1212,6 +1257,23 @@ def analyze_coverage(vuln_type: str, vuln_pattern: str, existing_rules: dict) ->
         "open_redirect": {
             "rule_patterns": ["redirect"],
             "pattern_keywords": ["wp_redirect", "wp_safe_redirect", "esc_url_raw"],
+        },
+        # CSV/formula injection (CWE-1236): a new rule is needed
+        # (export sinks — fputcsv/fwrite/fputs on post/option data — where a
+        # cell starting with = + - @ is not prefixed with ').  Empty pattern
+        # list = honest no_mapping, not a silent zero, so the class shows as
+        # MISSED until such a rule exists.
+        "csv_injection": {
+            "rule_patterns": [],
+            "pattern_keywords": ["fputcsv", "fwrite", "fputs", "csv"],
+        },
+        # Safe-Mode-style secret/flag check that a request value satisfies
+        # (CVE-2026-150418 FluentSnippets).  No rule family sees a comparison
+        # against a secret constant; empty list keeps it MISSED rather than
+        # letting "auth."/password lints claim it.
+        "secret_check_bypass": {
+            "rule_patterns": [],
+            "pattern_keywords": ["hash_equals", "wp_check_password", "secret"],
         },
     }
     mapping = category_mapping.get(vuln_type, {})
