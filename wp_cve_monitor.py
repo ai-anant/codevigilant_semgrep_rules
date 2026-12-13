@@ -164,14 +164,20 @@ def nvd_item_from_record(cve: dict, require_struct: bool = False) -> Optional[di
     plugin_slug = extract_plugin_from_cve_desc(desc)
     struct_slug = extract_plugin_from_affected(cve)
     ref_slug = None if struct_slug else extract_plugin_from_cve_refs(cve)
+    # A structured wordpress.org packageURL/collectionURL is proof of a WP
+    # extension even when the CNA prose never says "WordPress" or "plugin".
+    wp_ext = is_wp_extension_desc(desc) or struct_slug is not None or ref_slug is not None
+    if not wp_ext:
+        repo = wp_repo_suspect(cve, desc)
+        if repo and cve_id not in _SUSPECT_WARNED:
+            _SUSPECT_WARNED.add(cve_id)
+            print(f"[WARN] NVD WP-suspect via GitHub repo, no WP signal ({cve_id}): "
+                  f"{repo} :: {desc[:100]}")
     if require_struct and not (struct_slug or ref_slug):
         return None
     if not plugin_slug:
         plugin_slug = struct_slug or ref_slug
     vuln_type = classify_cve_type(cve)
-    # A structured wordpress.org packageURL/collectionURL is proof of a WP
-    # extension even when the CNA prose never says "WordPress" or "plugin".
-    wp_ext = is_wp_extension_desc(desc) or struct_slug is not None or ref_slug is not None
     # Visibility for the two silent-drop paths: state/dedup never sees these,
     # so without a WARN the CVE vanishes from every cycle and every comment.
     # Scoped to WP-extension prose so core/non-plugin records stay quiet.
@@ -301,6 +307,31 @@ def is_wp_extension_desc(desc: str) -> bool:
     return bool(WP_EXT_RE.search(desc)) or (
         "wordpress" in desc.lower() and re.search(r"\b(?:plugin|theme)\b", desc, re.I) is not None
     )
+
+
+# Third silent-drop path, measured 2026-12-13 (CVE-2026-150757, wp-auto-upload):
+# a VulDB-CNA record for a WordPress plugin can carry no "WordPress" in the prose,
+# no CPE/`affected[]` block and no wordpress.org reference — only a
+# github.com/<owner>/wp-* link (plus the vulnerable .php path in the prose).
+# Such a record is rejected by every gate above with no WARN at all.  WARN-only:
+# the WordPress.org slug is absent from the record, so guessing one would put a
+# fabricated slug into state and mask a later real sighting.
+GH_REPO_RE = re.compile(r"github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)", re.IGNORECASE)
+WP_REPO_NAME_RE = re.compile(r"^(?:wp|wordpress)[-_].+|.+-wordpress$", re.IGNORECASE)
+PHP_FILE_RE = re.compile(r"[\w./-]+\.php\b")
+_SUSPECT_WARNED = set()
+
+
+def wp_repo_suspect(cve: dict, desc: str) -> Optional[str]:
+    """owner/repo of a WordPress-shaped GitHub plugin repo named in the references."""
+    if not desc or not PHP_FILE_RE.search(desc):
+        return None
+    for ref in cve.get("references") or []:
+        hit = GH_REPO_RE.search(str(ref.get("url") or ""))
+        if hit and WP_REPO_NAME_RE.match(hit.group(2)):
+            return f"{hit.group(1)}/{hit.group(2)}"
+    return None
+
 
 
 def extract_plugin_from_affected(cve: dict) -> Optional[str]:
