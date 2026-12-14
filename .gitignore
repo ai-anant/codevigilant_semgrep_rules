@@ -2,3 +2,6 @@
 .wp_cve_state.json
 .scan_cache/
 __pycache__/
+
+# Local monitor run logs / audit scripts (host-only, never published)
+wp_monitor_logs/

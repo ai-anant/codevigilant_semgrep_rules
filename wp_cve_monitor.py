@@ -555,6 +555,16 @@ CWE_TYPE_MAP = {
 }
 
 
+# Object/endpoint-authorization CWEs.  "Missing Authorization" is CWE-862 prose,
+# and it sits in the privilege_escalation keyword list, so an access-control CVE
+# whose CNA tagged one of these reported as privilege_escalation (EventPrime
+# CVE-2026-151004 on 2026-12-14; Patchstack calls the same issue Broken Access
+# Control and NVD carries CWE-862).  The CWE is authoritative: demote to idor,
+# the family that shares the no_mapping debt with PR #268/#265/#272.  A genuine
+# role/elevation CVE carries CWE-269 and keeps privilege_escalation.
+ACCESS_CONTROL_CWES = frozenset({"CWE-284", "CWE-639", "CWE-862", "CWE-863"})
+
+
 INCLUSION_PROSE_RE = re.compile(
     r"(local file inclusion|remote file inclusion|file inclusion|"
     r"include and execute|include a file|includes? a file)"
@@ -568,6 +578,11 @@ def classify_cve_type(cve: dict) -> str:
         for d in cve.get("descriptions", [])
         if d.get("lang") == "en"
     ).lower()
+    cwes = {
+        (d.get("value") or "").upper()
+        for w in cve.get("weaknesses") or []
+        for d in w.get("description") or []
+    }
 
     # Head-phrase overrides, evaluated before the keyword loop.  The clause right
     # after "vulnerable to" names the root cause; everything later explains
@@ -791,6 +806,11 @@ def classify_cve_type(cve: dict) -> str:
             # because the sink the CVE describes is include/require.
             if vuln_type == "file_read" and INCLUSION_PROSE_RE.search(desc_text):
                 return "lfi"
+            # "missing authorization" is CWE-862 prose sitting in the
+            # privilege_escalation list; honour the CNA's access-control CWE
+            # instead (see ACCESS_CONTROL_CWES).
+            if vuln_type == "privilege_escalation" and cwes & ACCESS_CONTROL_CWES:
+                return "idor"
             return vuln_type
     # CWE fallback, consulted ONLY when no keyword matched.  The CNA's
     # weaknesses[] carried a usable CWE for most sampled drops, so a CVE whose
@@ -1404,7 +1424,13 @@ def update_tracking_issue(sections: dict, counts: dict):
         # keep the comment under GitHub's size limit on busy days.
         show = missed + [i for i in exploited if i not in missed][:MAX_LISTED]
         if show:
-            body += "**❌ Not covered / actively exploited**\n\n"
+            # The header used to read "Not covered / actively exploited"
+            # unconditionally, so every cycle that missed a single low-priority
+            # Patchstack advisory claimed active exploitation in the section
+            # heading.  Only say it when an item actually carries the KEV flag;
+            # per-item 🚨 markers already name the exploited ones.
+            body += ("**❌ Not covered / 🚨 actively exploited**\n\n" if exploited
+                     else "**❌ Not covered (new rules needed)**\n\n")
             body += "".join(render_item(i["vuln"], i["coverage"] if i["coverage"]["covered"] else None)
                             + "\n" for i in show)
         remaining = [i for i in caught if i not in show]
