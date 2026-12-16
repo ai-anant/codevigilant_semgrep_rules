@@ -381,9 +381,15 @@ WP_SLUG_PKG_RE = re.compile(r"pkg:wordpress-(?:plugin|theme)/([A-Za-z0-9._-]+)",
 # `affected[].collectionURL` is codecanyon.net, so `extract_plugin_from_affected`
 # refuses the record, while the only WordPress signal is the Patchstack
 # reference URL.  Seen 2026-12-05 on booknetic (XSS + SQLi, <= 6.2.0).
+# The plugin directory page itself is also a WordPress-specific reference:
+# VulnCheck-CNA records carry a GitHub packageURL in `affected[]` and list
+# `wordpress.org/plugins/<slug>/` only among the references, so the structured
+# window sweep dropped them with no WARN (CVE-2026-149680 ARVE, CVE-2026-150508
+# RapidChat, 2026-12-16).
 WP_REF_SLUG_RE = re.compile(
     r"patchstack\.com/database/wordpress/(?:plugin|theme)/([a-z0-9][a-z0-9._-]+)/|"
-    r"wpscan\.com/(?:plugin|theme)/([a-z0-9][a-z0-9._-]+)", re.IGNORECASE)
+    r"wpscan\.com/(?:plugin|theme)/([a-z0-9][a-z0-9._-]+)|"
+    r"wordpress\.org/(?:plugins|themes)/([a-z0-9][a-z0-9._-]+)", re.IGNORECASE)
 
 
 def extract_plugin_from_cve_refs(cve: dict) -> Optional[str]:
