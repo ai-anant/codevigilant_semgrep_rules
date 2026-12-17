@@ -92,14 +92,31 @@ def parse_state_time(value) -> Optional[datetime]:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
-def http_get_json(url: str, headers: dict = None, timeout: int = 30) -> Optional[dict]:
-    req = urllib.request.Request(url, headers=headers or {})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8", errors="replace"))
-    except Exception as e:
-        print(f"[WARN] HTTP GET {url}: {e}")
-        return None
+# Names of the unfiltered NVD sweeps that did not complete this run.  The gap
+# and 7d sweeps are the ONLY channel that sees a Patchstack-CNA record whose
+# prose never says "WordPress"; a transient 503 used to kill the sweep and the
+# run still printed "0 records, 0 structured WordPress" as if the window were
+# empty (2026-12-17 18:31Z: 42 in-gap CVEs invisible this way).
+SWEEP_FAILED = set()
+
+
+def http_get_json(url: str, headers: dict = None, timeout: int = 30,
+                  attempts: int = 3) -> Optional[dict]:
+    """GET a JSON document, retrying transient failures with linear backoff.
+
+    NVD answers 503 on single requests routinely; without a retry the whole
+    unfiltered gap/7d sweep aborts on the first one.
+    """
+    for attempt in range(1, attempts + 1):
+        req = urllib.request.Request(url, headers=headers or {})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8", errors="replace"))
+        except Exception as e:
+            print(f"[WARN] HTTP GET {url}: {e} (attempt {attempt}/{attempts})")
+            if attempt < attempts:
+                time.sleep(10 * attempt)
+    return None
 
 
 # ─────────────────────────────────────────────
@@ -225,6 +242,7 @@ def fetch_nvd_structured_gap(since: Optional[datetime], cap_days: int = 3) -> li
                              timeout=120)
         if not data or "vulnerabilities" not in data:
             print("[WARN] NVD gap sweep failed at startIndex", start_index)
+            SWEEP_FAILED.add("gap")
             break
         total = data.get("totalResults", 0)
         batch = data.get("vulnerabilities", [])
@@ -272,6 +290,7 @@ def fetch_nvd_structured_window(days: int = 7) -> list:
                              timeout=180)
         if not data or "vulnerabilities" not in data:
             print("[WARN] NVD structured window sweep failed at startIndex", start_index)
+            SWEEP_FAILED.add("7d-window")
             break
         total = data.get("totalResults", 0)
         batch = data.get("vulnerabilities", [])
@@ -1404,6 +1423,12 @@ def update_tracking_issue(sections: dict, counts: dict):
              f"(NVD {counts['nvd']} · Patchstack {counts['patchstack']} · Exploit-DB {counts['edb']})  \n")
     body += f"**Caught by existing rules**: {counts['caught']}  \n"
     body += f"**Not covered (new rules needed)**: {counts['missed']}\n"
+    if counts.get("incomplete"):
+        missing = ", ".join(f"`{name}`" for name in counts["incomplete"])
+        body += (f"\n⚠️ **NVD sweep incomplete** — the unfiltered {missing} sweep failed after "
+                 f"retries, so Patchstack-CNA CVEs published without a \"WordPress\" token in "
+                 f"their description (invisible to every keyword query) may be missing from "
+                 f"this cycle.\n")
 
     titles = {
         "nvd": "1️⃣ NVD CVEs",
@@ -1487,6 +1512,10 @@ def main():
     nvd_all.extend(added_win)
     print(f"[INFO] NVD total after structured window sweep: {len(nvd_all)} "
           f"(+{len(added_win)} new ids)")
+    if SWEEP_FAILED:
+        print(f"[WARN] NVD sweep INCOMPLETE ({', '.join(sorted(SWEEP_FAILED))}) — this is NOT a "
+              f"clean gap: Patchstack-CNA CVEs with no 'WordPress' token are only visible to "
+              f"the unfiltered sweep and may be missing from this cycle")
     ps_all = fetch_patchstack_disclosures()
     edb_all = fetch_exploitdb_wordpress()
 
@@ -1543,7 +1572,8 @@ def main():
     print(f"[INFO] New: NVD={len(new_nvd)} Patchstack={len(new_ps)} Exploit-DB={len(new_edb)}")
 
     if not total_new:
-        print("[INFO] No new WordPress CVEs / disclosures / exploits detected in this cycle.")
+        print("[INFO] No new WordPress CVEs / disclosures / exploits detected in this cycle."
+              + (" — INCONCLUSIVE: NVD sweep failed, see [WARN] above" if SWEEP_FAILED else ""))
         save_state(state)
         return
 
@@ -1578,6 +1608,7 @@ def main():
         "edb": len(new_edb),
         "caught": caught_n,
         "missed": len(flat) - caught_n,
+        "incomplete": sorted(SWEEP_FAILED),
     })
 
     # ── 4. Persist state ────────────────────────────────────────────────
