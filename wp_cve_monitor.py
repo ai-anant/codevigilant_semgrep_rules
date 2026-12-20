@@ -633,6 +633,17 @@ def classify_cve_type(cve: dict) -> str:
                     for w in cve.get("weaknesses") or []
                     for d in w.get("description") or [])):
         return "file_upload"
+    # The same upload shape WITHOUT a CWE (Wordfence/WPScan prose only):
+    # "does not properly validate the type of files uploaded ... achieve
+    # remote code execution" (CVE-2026-128900 PVR Media Reviews) matched the
+    # rce keywords and collected 8 rce.* rules — a family that cannot see
+    # move_uploaded_file()/$_FILES.  Head-clause only: the impact sentence
+    # later legitimately says "remote code execution".
+    if re.search(r"vulnerable to (?:an? )?(?:arbitrary |unrestricted |unauthenticated )?"
+                 r"(?:file|media) upload", head) or \
+       re.search(r"(?:validate|validates|restrict|restricts|check|checks)[^.]{0,50}"
+                 r"(?:type|extension|kind)s? of (?:the )?files? uploaded", head):
+        return "file_upload"
     # "vulnerable to PHP Object Injection … via deserialization of untrusted
     # input" is a deserialization sink, but the impact clause ("… may allow
     # remote code execution depending on the chain") matched the rce keywords
@@ -641,6 +652,14 @@ def classify_cve_type(cve: dict) -> str:
     # `…insecure_deserialization.getpost.unserialize.direct` does apply.
     if re.search(r"vulnerable to (?:php )?object injection", head):
         return "deserialization"
+    # Loose-comparison authorization bypass (CVE-2026-123048 Webcake: "does not
+    # properly restrict access ... relying only on a loose comparison of an
+    # attacker-supplied API key, allowing ... store arbitrary JavaScript").
+    # The payload clause would now match the new "arbitrary javascript" xss
+    # keyword; the root cause the CNA leads with is the access check, so keep
+    # the class the monitor already gave it (idor/no_mapping, PR #268/#272).
+    if "loose comparison" in head and re.search(r"access to|api key|token|secret", head):
+        return "idor"
     # VulDB-style prose for CWE-754 "improper check for unusual conditions"
     # (FluentSnippets CVE-2026-150418: "manipulation of the argument
     # snippet_secret results in improper check for unusual conditions" in the
@@ -663,8 +682,23 @@ def classify_cve_type(cve: dict) -> str:
                 # dropped CVE-2026-121846 at the UNCLASSIFIED gate on every 7d
                 # window.  Same sink as the singular form.
                 "do not sanitise", "do not sanitize", "do not escape",
-                "store javascript", "javascript that runs", "unfiltered_html"],
-        "rce": ["remote code execution", "rce", "command injection", "code injection"],
+                "store javascript", "javascript that runs", "unfiltered_html",
+                # Wordfence/WPScan prose that names the impact instead of the
+                # CWE (CVE-2026-112220, 114411, 116498, 121867 — all dropped
+                # UNCLASSIFIED with no CWE at all): "execute arbitrary
+                # JavaScript", "turned into executing JavaScript", "inject
+                # arbitrary JavaScript", "store arbitrary JavaScript".
+                "arbitrary javascript", "executing javascript",
+                "javascript that executes"],
+        "rce": ["remote code execution", "rce", "command injection", "code injection",
+                # Wordfence-CNA prose without a CWE: "restore helper ... includes
+                # ... allowing unauthenticated attackers to execute arbitrary code
+                # on sites" (CVE-2026-107236 WP Time Capsule) and "inject arbitrary
+                # PHP code" into wp-config.php (CVE-2026-132076).  Kept narrow:
+                # plain "execute arbitrary code" also appears as the impact
+                # clause of authz/deserialization upload advisories (136709,
+                # 137637) and would steal them into rce.
+                "execute arbitrary code on sites", "inject arbitrary php code"],
         "ssrf": ["server-side request forgery", "ssrf"],
         # Arbitrary file read/download (CWE-22/73) is the read side of the
         # traversal family; the lfi.* rules only match include/require, so
@@ -681,7 +715,14 @@ def classify_cve_type(cve: dict) -> str:
         "file_read": ["arbitrary file read", "file read", "arbitrary file download",
                       "file download", "arbitrary file disclosure",
                       "read the contents of arbitrary files", "read arbitrary files",
-                      "read files outside"],
+                      "read files outside",
+                      # "download arbitrary files" (CVE-2026-127049 Library Viewer
+                      # front-end viewer) used to fall through to lfi via "path
+                      # traversal" and collect the three include lints.
+                      "download arbitrary files",
+                      # "path that traverses outside ... directories" (CVE-2026-114412
+                      # ShortPixel custom media scanner).
+                      "traverses outside"],
         "lfi": ["local file inclusion", "path traversal", "directory traversal",
                 # Wordfence (and AAM 7.0.11, CVE-2026-3420) writes "Local PHP
                 # File Inclusion"; the inserted "PHP" defeated every branch and
@@ -702,6 +743,7 @@ def classify_cve_type(cve: dict) -> str:
         "deserialization": ["deserializ", "unserialize"],
         "file_deletion": ["arbitrary file deletion", "arbitrary file delete",
                           "file deletion", "deletes arbitrary files",
+                          "delete arbitrary files",
                           "before deleting it", "delete image"],
         "rfi": ["remote file inclusion"],
         # CWE-400/CWE-770 DoS ("Allocation of Resources Without Limits or
@@ -732,6 +774,7 @@ def classify_cve_type(cve: dict) -> str:
         # key taken from request data) does -- so the class is deliberately
         # unmapped and reports no_mapping (MISSED) instead of a false CAUGHT.
         "signature_forgery": ["keyed cryptographic mac", "signing key",
+                              "signature wrapping",
                               "signature computed", "does not authenticate",
                               "does not validate the signature",
                               "does not verify the signature",
@@ -779,6 +822,10 @@ def classify_cve_type(cve: dict) -> str:
                  # — CVE-2026-121845 dropped UNCLASSIFIED; class is CWE-639
                  # hidden-post access, so idor (no_mapping) is the honest slot.
                  "do not check that",
+                 # "does not check whether the author of a post is allowed to
+                 # manage snippets" (CVE-2026-106467 Code Snippets, read-side
+                 # authorisation, no CWE) fell through to UNCLASSIFIED.
+                 "does not check whether",
                  # CWE-862/639 phrasings: "vulnerable to authorization bypass ...
                  # not properly verifying that a user is authorized" used to
                  # classify as unknown and drop the CVE (CVE-2026-133936).
