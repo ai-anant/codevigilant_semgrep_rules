@@ -1648,15 +1648,23 @@ def main():
     caught_n = sum(1 for i in flat if i["coverage"]["covered"])
 
     # ── 3. Report ───────────────────────────────────────────────────────
-    update_tracking_issue(sections, {
-        "total": total_new,
-        "nvd": len(new_nvd),
-        "patchstack": len(new_ps),
-        "edb": len(new_edb),
-        "caught": caught_n,
-        "missed": len(flat) - caught_n,
-        "incomplete": sorted(SWEEP_FAILED),
-    })
+    # A report failure (fork/network/API) must not skip state persistence:
+    # save_state() runs below, otherwise the same items resurface as "new"
+    # on the next cycle and the tracking issue gets a duplicate comment.
+    try:
+        update_tracking_issue(sections, {
+            "total": total_new,
+            "nvd": len(new_nvd),
+            "patchstack": len(new_ps),
+            "edb": len(new_edb),
+            "caught": caught_n,
+            "missed": len(flat) - caught_n,
+            "incomplete": sorted(SWEEP_FAILED),
+        })
+    except Exception as exc:  # noqa: BLE001 - report is best-effort, state is not
+        print(f"[ERROR] tracking-issue report failed "
+              f"({type(exc).__name__}: {exc}) — continuing so state is persisted "
+              f"and these items are not re-reported next cycle")
 
     # ── 4. Persist state ────────────────────────────────────────────────
     processed.update(v["cve_id"] for v in new_nvd)
