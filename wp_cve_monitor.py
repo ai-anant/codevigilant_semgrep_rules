@@ -1134,12 +1134,23 @@ def fetch_patchstack_disclosures() -> list:
             title = re.sub(r"\s+", " ", title).strip(" |")
             exploited = bool(re.search(r"exploited in the wild|actively exploited", text, re.I))
             version = (re.search(r"<=\s*([\w\.\-]+)", title) or [None, ""])[1]
-            item_id = f"PATCHSTACK-{slug}-{vuln_path[:60]}"
+            # Full advisory path: two advisories on the same plugin+version
+            # share the URL prefix through the version (e.g. vikbooking 1.8.25
+            # "cross-site-scripting-xss" and "broken-access-control"), so the
+            # old 60-char truncation gave them ONE id and the second advisory
+            # was silently swallowed by state dedupe (2026-12-23: the idor
+            # WPS entry was masked by the XSS row consumed a cycle earlier and
+            # only its NVD twin CVE-2026-159089 reached the report).
+            item_id = f"PATCHSTACK-{slug}-{vuln_path}"
+            # Ids recorded by older runs are truncated; keep them so existing
+            # state still suppresses the advisories it already reported.
+            legacy_id = f"PATCHSTACK-{slug}-{vuln_path[:60]}"
             if item_id in seen_ids:
                 continue
             seen_ids.add(item_id)
             out.append({
                 "id": item_id,
+                "legacy_id": legacy_id,
                 "plugin_slug": slug,
                 "kind": kind,
                 "title": title,
@@ -1590,7 +1601,8 @@ def main():
     dropped_disc = set()
     for d in ps_all:
         did = d["id"]
-        if did in seen_disc or did in seen_ids:
+        legacy = d.get("legacy_id") or did
+        if did in seen_disc or legacy in seen_disc or did in seen_ids:
             continue
         if ((d.get("plugin_slug") or "").strip().lower(), d.get("vuln_type", "unknown")) in nvd_pairs:
             cross_channel_dupes += 1
