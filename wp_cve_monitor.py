@@ -483,6 +483,13 @@ def extract_plugin_from_cve_desc(desc: str) -> Optional[str]:
                 slug = slug[4:]
             # Drop a trailing "wordpress" captured inside a multi-word name
             slug = re.sub(r'(-wordpress|-plugin)$', '', slug)
+            # A capture that swallowed a prose clause is not a slug.  Pattern 2
+            # ("The <X> plugin") matches mid-sentence when the advisory has no
+            # leading "The" — CVE-2026-80070 (MasterStudy LMS) yielded
+            # "wpcfto_upload_file-ajax-action-which-relies-only-on-a-nonce-that-the".
+            # Returning None lets the caller fall back to the structured/ref slug.
+            if re.search(r'(^|-)(which|that|who|relies|nonce|action)(-|$)', slug):
+                continue
             if slug in false_positives or len(slug) < 3:
                 continue
             if re.fullmatch(r'[\d\.\-]+', slug):
